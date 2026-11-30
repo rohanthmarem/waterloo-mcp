@@ -14,7 +14,11 @@ import { mkdir, readFile, writeFile, rename, access } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { renewWithFallback, safeReason } from "./src/renewal.mjs";
+import {
+  credentialLedger,
+  renewWithFallback,
+  safeReason,
+} from "./src/renewal.mjs";
 
 process.argv.push("--automatic", "--headless", "--api-check");
 if (
@@ -176,9 +180,16 @@ try {
   if (Date.now() - last < 120000)
     throw new Error("Authentication cooldown active.");
   await writeFile(lastAttempt, String(Date.now()), { mode: 0o600 });
-  const attempt = async (fresh) => {
+  let writes = Promise.resolve();
+  let saveFailed = false;
+  const ledger = credentialLedger(saved);
+  const settle = async () => {
     await browser?.close();
     browser = undefined;
+    await writes;
+    if (saveFailed) throw new Error("Credential persistence failed.");
+  };
+  const attempt = async (fresh) => {
     let password = config.password;
     browser = await chromium.launch({
       headless: process.argv.includes("--headless"),
@@ -237,24 +248,14 @@ try {
         },
       },
     );
-    for (const credential of saved) {
+    for (const credential of ledger.current()) {
       await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
     }
-    let writes = Promise.resolve();
-    let saveFailed = false;
     let assertions = 0;
-    const credentialsById = new Map(saved.map((c) => [c.credentialId, c]));
     const persist = (event) => {
       // Capture the event before Duo redirects. Querying the old page's
       // authenticator afterward can race with a browser process change.
-      const previous = credentialsById.get(event.credential.credentialId) ?? {};
-      credentialsById.set(event.credential.credentialId, {
-        ...previous,
-        ...event.credential,
-        privateKey: event.credential.privateKey || previous.privateKey,
-        rpId: event.credential.rpId || previous.rpId,
-      });
-      const credentials = [...credentialsById.values()].map((c) => ({ ...c }));
+      const credentials = ledger.record(event.credential);
       writes = writes
         .then(async () => {
           if (!credentials.length) return;
@@ -477,6 +478,7 @@ try {
   await renewWithFallback({
     fresh: process.argv.includes("--fresh"),
     attempt,
+    settle,
     report: (error) =>
       console.error(
         JSON.stringify({

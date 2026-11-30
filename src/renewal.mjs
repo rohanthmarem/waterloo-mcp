@@ -16,12 +16,31 @@ export function safeReason(error, secrets = []) {
     .slice(0, 300);
 }
 
-export async function renewWithFallback({ fresh, attempt, report }) {
+export async function renewWithFallback({ fresh, attempt, settle, report }) {
   try {
     return await attempt(fresh);
   } catch (error) {
     if (fresh || UNSAFE_TO_RETRY.has(error?.message)) throw error;
+    await settle();
     report(error);
   }
   return attempt(true);
+}
+
+export function credentialLedger(saved) {
+  const byId = new Map(saved.map((c) => [c.credentialId, { ...c }]));
+  const current = () => [...byId.values()].map((c) => ({ ...c }));
+  return {
+    current,
+    record(credential) {
+      const previous = byId.get(credential.credentialId) ?? {};
+      byId.set(credential.credentialId, {
+        ...previous,
+        ...credential,
+        privateKey: credential.privateKey || previous.privateKey,
+        rpId: credential.rpId || previous.rpId,
+      });
+      return current();
+    },
+  };
 }
