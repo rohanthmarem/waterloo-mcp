@@ -143,7 +143,7 @@ export class Marmoset {
       renew = () =>
         exec(process.execPath, [path.join(root, "renew.mjs")], {
           env: workerEnv(config),
-          timeout: 120000,
+          timeout: 300000,
           maxBuffer: 1024 * 1024,
         }),
     } = {},
